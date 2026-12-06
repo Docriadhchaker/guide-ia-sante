@@ -85,10 +85,12 @@ function readDocument(id,section,correcting=false){
     }});
   }else{
     renderArticle(doc);
-    const toolbar=document.createElement('div'),reviewSection=document.createElement('section');
-    toolbar.className='review-toolbar';article.before(toolbar);
-    reviewSection.className='review-section';reviewSection.innerHTML='<h2>Remarques sur ce document</h2><p class="muted">Échanges privés entre chaque relecteur et l’auteur, toutes versions confondues.</p><div class="review-list"></div>';article.after(reviewSection);
-    reviews.reader(toolbar,reviewSection.querySelector('.review-list'),doc,article);
+    if(doc.id!=='pourquoi-ce-guide'){
+      const toolbar=document.createElement('div'),reviewSection=document.createElement('section');
+      toolbar.className='review-toolbar';article.before(toolbar);
+      reviewSection.className='review-section';reviewSection.innerHTML='<h2>Remarques sur ce document</h2><p class="muted">Échanges privés entre chaque relecteur et l’auteur, toutes versions confondues.</p><div class="review-list"></div>';article.after(reviewSection);
+      reviews.reader(toolbar,reviewSection.querySelector('.review-list'),doc,article);
+    }
   }
   if(section){const target=document.getElementById(resolveSection(doc,section));if(target){target.setAttribute('tabindex','-1');target.focus({preventScroll:true});target.scrollIntoView({block:'start'});}else notify('Cette section a changé de titre. Consultez le sommaire du chapitre.');}
 }
