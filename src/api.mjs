@@ -37,6 +37,16 @@ export class SupabaseRepository {
   async release(id,version,expectedVersion){return this.request('/rest/v1/rpc/guide_set_release',{method:'POST',body:{p_id:id,p_version:version,p_expected_version:expectedVersion}});}
   async history(id){const all=[];for(let offset=0;;offset+=500){const page=await this.request('/rest/v1/guide_versions?select=*&document_id=eq.'+encodeURIComponent(id)+'&order=version_number.desc&limit=500&offset='+offset);all.push(...page);if(page.length<500)return all;}}
   async members(){return this.request('/rest/v1/rpc/guide_list_members',{method:'POST',body:{}});}
+  async reviewerAccounts(){
+    try{return await this.request('/rest/v1/rpc/guide_list_reviewer_accounts',{method:'POST',body:{}});}
+    catch(error){
+      if(error.code!=='PGRST202')throw error;
+      return (await this.members()).map(account=>({...account,status:account.role}));
+    }
+  }
+  async deleteReviewerAccount(id){
+    return this.request('/rest/v1/rpc/guide_delete_reviewer_account',{method:'POST',body:{p_user:id}});
+  }
   async pending(){return this.request('/rest/v1/rpc/guide_list_pending_reviewers',{method:'POST',body:{}});}
   async grant(email){
     const user_id=await this.request('/rest/v1/rpc/guide_grant_reviewer',{method:'POST',body:{p_email:email}});
@@ -71,6 +81,7 @@ export class PreviewRepository {
   async commentSource(thread){const t=this.reviewThreads?.find(t=>t.id===thread);if(!t)throw Error('Remarque introuvable');const v=this.versions.find(v=>v.id===t.version_id),d=this.docs.find(d=>d.id===t.document_id);return {...d,...v,id:d.id,version_id:v.id};}
   async exportAll(){return {format:'guide-backup-v1',documents:await this.load(),versions:this.versions};}
   async members(){return [];}
+  async reviewerAccounts(){return [];}
   async pending(){return [];}
   async grant(){throw Error('Les comptes seront gérés après connexion à Supabase.');}
   async accessEmails(){return [];}

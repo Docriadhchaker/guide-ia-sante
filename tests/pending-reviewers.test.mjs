@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {loadPendingReviewers} from '../src/pending.mjs';
+import {loadPendingReviewers,loadReviewerAccounts} from '../src/pending.mjs';
 import {SupabaseRepository} from '../src/api.mjs';
 
 test('Pending accounts display safely and an empty list is distinguished from a server error',async()=>{
@@ -50,4 +50,33 @@ test('Pending accounts use authenticated RPC; database errors remain detectable'
   assert.equal(calls[0].options.headers.Authorization,'Bearer test-access');
   assert.equal(calls[0].options.method,'POST');
  }finally{global.fetch=saved;}
+});
+
+test('Account management exposes deletion only for eligible reviewers',async()=>{
+ const root={isConnected:true,innerHTML:''};
+ const repo={role:'admin',reviewerAccounts:async()=>[
+   {email:'old"<x>@example.org',user_id:'allowed',status:'reviewer',last_sign_in_at:'2026-10-01',can_delete:true},
+   {email:'protected@example.org',user_id:'protected',status:'reviewer',can_delete:false,delete_block_reason:'Remarques à conserver.'},
+   {email:'admin@example.org',user_id:'admin',status:'admin',can_delete:true}
+ ]};
+ await loadReviewerAccounts(root,repo);
+ assert.match(root.innerHTML,/data-delete-reviewer="allowed"/);
+ assert.match(root.innerHTML,/old&quot;&lt;x&gt;@example.org/);
+ assert.match(root.innerHTML,/Dernière connexion/);
+ assert.match(root.innerHTML,/data-revoke="protected"/);
+ assert.match(root.innerHTML,/Remarques à conserver/);
+ assert.doesNotMatch(root.innerHTML,/data-delete-reviewer="(protected|admin)"/);
+ root.innerHTML='';
+ repo.role='reviewer';
+ await loadReviewerAccounts(root,repo);
+ assert.equal(root.innerHTML,'');
+});
+
+test('Deleting an account calls the dedicated authenticated RPC with only its ID',async()=>{
+ const repo=new SupabaseRepository({supabaseUrl:'https://example.supabase.co',supabasePublishableKey:'public-example'});
+ repo.request=async(path,options)=>{
+   assert.equal(path,'/rest/v1/rpc/guide_delete_reviewer_account');
+   assert.deepEqual(options,{method:'POST',body:{p_user:'reviewer-id'}});
+ };
+ await repo.deleteReviewerAccount('reviewer-id');
 });

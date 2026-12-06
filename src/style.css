@@ -74,3 +74,6 @@ label:has(+ input[type=file]:focus-visible){outline:3px solid var(--accent);outl
 .reading-toolbar>div>*{margin-left:0}
 @media(max-width:680px){.passage-tools{top:73px}.passage-tools .button{padding:8px 10px}.passage-dialog{padding:16px}.passage-tools~.prose :is(h1,h2,h3,h4,h5,h6){scroll-margin-top:120px}}
 @media print{.passage-tools,.passage-dialog{display:none!important}}
+
+.pending-row>.reviewer-account-actions{display:flex;flex:0 1 auto;align-items:center;flex-wrap:wrap;gap:0 16px}
+.busy [data-delete-reviewer]{pointer-events:none;opacity:.65}
