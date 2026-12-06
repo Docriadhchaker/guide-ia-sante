@@ -100,6 +100,7 @@ function filterReaderHTML(html) {
     if(el.namespaceURI!=='http://www.w3.org/1999/xhtml'||!tags.has(tag)){el.replaceWith(page.createTextNode(el.textContent||''));continue;}
     if(tag==='input' && el.getAttribute('type')!=='checkbox'){el.remove();continue;}
     for(const attr of [...el.attributes]) {
+      if(attr.name==='data-edit-block'&&/^(p|h[1-6])$/.test(tag)&&/^\d+$/.test(attr.value))continue;
       if(attr.name!=='id'&&attr.name!=='class'&&!attrs[tag]?.includes(attr.name))el.removeAttribute(attr.name);
     }
     if(tag==='input')el.disabled=true;
@@ -112,8 +113,11 @@ function filterReaderHTML(html) {
   return template.innerHTML;
 }
 
-export function renderMarkdown(document, catalog=[]) {
+export function renderMarkdown(document, catalog=[], {editable=false}={}) {
   const markdown = document.markdown || '', headings = headingsOf(markdown), warnings = new Set();
+  const tokens=marked.lexer(markdown,{gfm:true});
+  const sourceBlocks=editable?editableBlocks(markdown,tokens):new Map();
+  const editAttribute=token=>sourceBlocks.has(token)?` data-edit-block="${sourceBlocks.get(token).index}"`:'';
   let headingIndex=0, bibliography=false;
   const usedRefs = new Set();
   const renderer = new marked.Renderer();
@@ -128,12 +132,12 @@ export function renderMarkdown(document, catalog=[]) {
   renderer.heading = function(token) {
     const h=headings[headingIndex++];
     if (/références|bibliographie|^sources\b/i.test(h.title)) bibliography=true;
-    return `<h${token.depth} id="${escapeHTML(h.id)}">${this.parser.parseInline(token.tokens)}<a class="permalink" href="${route(document.id,h.id)}" aria-label="Lien vers cette section">#</a></h${token.depth}>`;
+    return `<h${token.depth} id="${escapeHTML(h.id)}"${editAttribute(token)}>${this.parser.parseInline(token.tokens)}<a class="permalink" href="${route(document.id,h.id)}" aria-label="Lien vers cette section">#</a></h${token.depth}>`;
   };
   renderer.paragraph = function(token) {
     const ref = token.text.match(/^\[(\d+)\]\s/), n=ref?.[1]; let id='';
     if (bibliography && n && !usedRefs.has(n)) {usedRefs.add(n); id=` id="ref-${n}"`;}
-    return `<p${id}>${this.parser.parseInline(token.tokens)}</p>\n`;
+    return `<p${id}${editAttribute(token)}>${this.parser.parseInline(token.tokens)}</p>\n`;
   };
   renderer.list = function(token) {
     const tag=token.ordered?'ol':'ul';
@@ -144,7 +148,7 @@ export function renderMarkdown(document, catalog=[]) {
     }).join('')}</${tag}>`;
   };
   renderer.table = function(token) {return `<div class="table-scroll" tabindex="0" role="region" aria-label="Tableau défilant"><table><thead><tr>${token.header.map(c=>`<th scope="col">${this.parser.parseInline(c.tokens)}</th>`).join('')}</tr></thead><tbody>${token.rows.map(r=>`<tr>${r.map(c=>`<td>${this.parser.parseInline(c.tokens)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;};
-  let html=marked.parse(markdown,{renderer,gfm:true});
+  let html=marked.parser(tokens,{renderer,gfm:true});
   // Only link citation text outside links and code; keep unsupported numbers as written.
   let inLink=0, inCode=0;
   html=html.split(/(<[^>]+>)/g).map(piece=>{
@@ -152,7 +156,35 @@ export function renderMarkdown(document, catalog=[]) {
     if(inLink||inCode)return piece;
     return piece.replace(/\[(\d+(?:\s*[,;–-]\s*\d+)*)\]/g,(all,nums)=>'['+nums.replace(/\d+/g,n=>usedRefs.has(n)?`<a class="citation" href="${route(document.id,'ref-'+n)}">${n}</a>`:n)+']');
   }).join('');
-  return {html:filterReaderHTML(html), headings, warnings:[...warnings]};
+  return {html:filterReaderHTML(html), headings, warnings:[...warnings], ...(editable?{blocks:[...sourceBlocks.values()]}:{})};
+}
+
+// Marked normalizes line endings. Project the offsets back onto the exact stored text.
+function editableBlocks(markdown,tokens) {
+  const removed=[];
+  const normalized=markdown.replace(/\r\n?/g,(ending,offset)=>{
+    if(ending.length===2)removed.push(offset-removed.length);
+    return '\n';
+  });
+  const originalOffset=offset=>{
+    let lo=0,hi=removed.length;
+    while(lo<hi){const mid=(lo+hi)>>>1;if(removed[mid]<offset)lo=mid+1;else hi=mid;}
+    return offset+lo;
+  };
+  const blocks=new Map();
+  let cursor=0;
+  for(const token of tokens){
+    const start=normalized.indexOf(token.raw,cursor);
+    // Definitions can be consumed without a token. Never skip visible content to guess a match.
+    if(start<0||(start>cursor&&marked.lexer(normalized.slice(cursor,start)).some(t=>t.type!=='space')))break;
+    cursor=start+token.raw.length;
+    if(!['paragraph','heading'].includes(token.type)||!token.text)continue;
+    const prefix=token.type==='heading'?token.raw.match(/^ {0,3}#{1,6}[ \t]+/)?.[0].length||0:0;
+    const local=token.raw.indexOf(token.text,prefix);
+    if(local<0)continue;
+    blocks.set(token,{index:blocks.size,start:originalOffset(start+local),end:originalOffset(start+local+token.text.length),heading:token.type==='heading'});
+  }
+  return blocks;
 }
 
 export function searchDocuments(documents, query) {

@@ -29,6 +29,7 @@ const allowed = [
  "src/comments.mjs",
  "src/content.mjs",
  "src/inbox.mjs",
+ "src/passage-edit.mjs",
  "src/pending.mjs",
  "src/style.css",
  "src/theme.mjs",

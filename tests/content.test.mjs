@@ -4,6 +4,17 @@ import {renderMarkdown,validateMarkdown,safeLink,headingsOf,searchDocuments,refe
 import {validateConfig} from '../scripts/config.mjs';
 const doc={id:'ethique',source_path:'CHAPTERS/04_ethique_deontologie.md',title:'Éthique',markdown:''};
 
+test('Editable reading blocks point to the exact Markdown with Windows line endings',()=>{
+ const markdown='# Titre **du guide**\r\n\r\nMême mot, [même mot](https://example.org).\r\nSur deux lignes.\r\n\r\n- Une liste\r\n\r\nMême mot.\r\n';
+ const text={...doc,markdown};
+ const {html,blocks}=renderMarkdown(text,[text],{editable:true});
+ assert.deepEqual(blocks.map(({start,end})=>markdown.slice(start,end)),[
+   'Titre **du guide**','Même mot, [même mot](https://example.org).\r\nSur deux lignes.','Même mot.'
+ ]);
+ assert.equal((html.match(/data-edit-block=/g)||[]).length,blocks.length);
+ assert.doesNotMatch(renderMarkdown(text,[text]).html,/data-edit-block=/);
+});
+
 test('Source Markdown anchors resolve to reader anchors without losing accents or section numbers',()=>{
  const target={...doc,markdown:'# Éthique\n## 4.8. L’explicabilité : pourquoi ?\n## Même titre\n## Même titre'};
  const anchor='48-lexplicabilité--pourquoi-';

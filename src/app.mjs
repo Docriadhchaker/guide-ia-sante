@@ -1,4 +1,4 @@
-import {escapeHTML as esc, plain, slug, route, titleOf, validateMarkdown, renderMarkdown, searchDocuments, partsOf, referencesOf, resolveSection, latestReleasedRevision} from './content.mjs';
+import {escapeHTML as esc, plain, slug, route, titleOf, validateMarkdown, renderMarkdown, searchDocuments, partsOf, referencesOf, resolveSection, latestReleasedRevision} from './content.mjs?v=20261206-passage';
 import {SupabaseRepository, PreviewRepository} from './api.mjs';
 import {pendingReviewersPanel, loadPendingReviewers} from './pending.mjs';
 import {accessEmailPanel, accessEmailSummary, loadAccessEmails} from './access-mail.mjs';
@@ -6,10 +6,11 @@ import {ReviewComments} from './comments.mjs';
 import {ReviewInbox} from './inbox.mjs';
 import {initTheme} from './theme.mjs';
 import {accessSteps, confirmationScreen, pendingAccessScreen, authErrorMessage} from './access.mjs';
+import {mountPassageEditor} from './passage-edit.mjs';
 
 const main=document.querySelector('#main'), sidebar=document.querySelector('#sidebar'), outline=document.querySelector('#outline');
 const state={repo:null,documents:[],queue:[],queueIndex:0,edit:null,dirty:false,view:0,busy:false};
-let config,preferences;
+let config,preferences,disposePassageEditor;
 try{preferences=window.localStorage;}catch{}
 initTheme({root:document.documentElement,button:document.querySelector('#theme-toggle'),storage:preferences,media:window.matchMedia('(prefers-color-scheme: dark)')});
 const inbox=new ReviewInbox({repository:()=>state.repo,storage:preferences});
@@ -17,6 +18,7 @@ const reviews=new ReviewComments({repository:()=>state.repo,download:(...args)=>
 const chapterTitle=d=>d.title.replace(/^Chapitre\s+\d+\s*[—–:-]\s*/i,'');
 const chapters=()=>state.documents.filter(d=>d.kind==='chapter');
 const currentPath=()=>location.hash.slice(1)||'/';
+const correctionRoute=(id,section='')=>'#/corriger/'+encodeURIComponent(id)+(section?'/'+encodeURIComponent(section):'');
 const formatDate=value=>new Date(value).toLocaleString('fr-FR',{dateStyle:'short',timeStyle:'short'});
 function notify(message,error=false){const box=document.querySelector('#notification');box.textContent=message;box.className=error?'error':'';box.hidden=false;clearTimeout(notify.timer);notify.timer=setTimeout(()=>box.hidden=true,9000);}
 async function action(fn){if(state.busy)return;state.busy=true;document.body.classList.add('busy');try{await fn();}catch(e){notify(e.message||'Une erreur est survenue.',true);}finally{state.busy=false;document.body.classList.remove('busy');}}
@@ -47,15 +49,45 @@ function contents(){
   }else main.innerHTML=`<p class="eyebrow">LECTURE SUIVIE</p><h1>Le sommaire</h1><p class="lead">${chapters().length} chapitres pour construire votre parcours de lecture.</p><div class="chapter-grid">${documentCards()}</div>`;
 }
 function questions(){const entries=[['Pourquoi ?','Éthique et finalités',['ethique','evaluation-financement']],['Quoi ?','Notions, usages et preuves',['langage-commun','usages-validation']],['Qui ?','Droits, rôles et responsabilités',['droits-patients','gouvernance']],['Où ?','Contextes et intégration dans les soins',['usages-validation','cadre-tunisien']],['Quand ?','Cycle de vie et surveillance',['surveillance-incidents','cadres-internationaux']],['Comment ?','Gouvernance, données et supervision',['gouvernance','donnees','supervision-humaine']],['Combien ?','Ressources, coûts et évaluation',['evaluation-financement']]];main.innerHTML=`<p class="eyebrow">QQOQCCP</p><h1>Partir d’une question</h1><p class="lead">Plusieurs chemins de lecture, un même texte de référence.</p><div class="question-grid">${entries.map(([q,label,ids])=>`<section class="question-card"><h2>${q}</h2><p>${label}</p>${ids.map(id=>state.documents.find(d=>d.id===id)).filter(Boolean).map(d=>`<a href="${route(d.id)}">${esc(chapterTitle(d))} →</a>`).join('')}</section>`).join('')}</div><a href="#/mode-emploi">Lire le mode d’emploi complet →</a>`;}
-function readDocument(id,section){
+function readDocument(id,section,correcting=false){
+  const admin=state.repo.role==='admin';
+  if(correcting&&!admin){main.innerHTML='<h1>Accès réservé à l’administrateur</h1>';return;}
   const doc=state.documents.find(d=>d.id===id);if(!doc){main.innerHTML='<h1>Document indisponible</h1><p>Ce document n’est pas encore accessible dans votre espace.</p><a href="#/sommaire">Retour au sommaire</a>';return;}
-  const rendered=renderMarkdown(doc,state.documents), list=chapters(), i=list.findIndex(d=>d.id===id), previous=list[i-1], next=list[i+1];
-  main.innerHTML=`<div class="reading-toolbar"><a href="#/sommaire">← Sommaire</a><div><button class="text-button" data-action="print">Imprimer</button>${state.repo.role==='admin'?`<a href="#/admin/${esc(id)}">Modifier</a>`:''}</div></div><div class="reading-meta"><span class="pill">Version de travail</span><span>Version ${doc.version_number||1}</span>${state.repo.role==='admin'&&doc.current_version!==doc.published_version?'<span>Brouillon administrateur</span>':''}</div><article class="prose" dir="auto">${rendered.html}</article><nav class="pagination" aria-label="Chapitres précédent et suivant">${previous?`<a href="${route(previous.id)}"><small>← PRÉCÉDENT</small>${esc(chapterTitle(previous))}</a>`:'<span></span>'}${next?`<a href="${route(next.id)}"><small>SUIVANT →</small>${esc(chapterTitle(next))}</a>`:'<a href="#/sommaire">Revenir au sommaire →</a>'}</nav>`;
-  outline.innerHTML=`<p class="eyebrow">DANS CE CHAPITRE</p><nav>${rendered.headings.filter(h=>h.level===2).map(h=>`<a href="${route(id,h.id)}">${esc(h.title)}</a>`).join('')}</nav>`;
-  const article=main.querySelector('article'),toolbar=document.createElement('div'),reviewSection=document.createElement('section');
-  toolbar.className='review-toolbar';article.before(toolbar);
-  reviewSection.className='review-section';reviewSection.innerHTML='<h2>Remarques sur ce document</h2><p class="muted">Échanges privés entre chaque relecteur et l’auteur, toutes versions confondues.</p><div class="review-list"></div>';article.after(reviewSection);
-  reviews.reader(toolbar,reviewSection.querySelector('.review-list'),doc,article);
+  const list=chapters(),i=list.findIndex(d=>d.id===id),previous=list[i-1],next=list[i+1];
+  const back=correcting?`<a href="${route(id,section)}">← Retour à la lecture</a>`:'<a href="#/sommaire">← Sommaire</a>';
+  const authorActions=admin?`${correcting?'':`<a href="${correctionRoute(id,section)}">Corriger un passage</a>`}<a href="#/admin/${esc(id)}">Éditeur Markdown</a>`:'';
+  const metadata=d=>`<span class="pill">${correcting?'Correction du texte':'Version de travail'}</span><span>Version ${d.version_number||1}</span>${admin&&d.current_version!==d.published_version?'<span>Brouillon administrateur</span>':''}`;
+  main.innerHTML=`<div class="reading-toolbar">${back}<div>${correcting?'':'<button class="text-button" data-action="print">Imprimer</button>'}${authorActions}</div></div><div class="reading-meta">${metadata(doc)}</div><article class="prose" dir="auto"></article><nav class="pagination" aria-label="Chapitres précédent et suivant">${previous?`<a href="${route(previous.id)}"><small>← PRÉCÉDENT</small>${esc(chapterTitle(previous))}</a>`:'<span></span>'}${next?`<a href="${route(next.id)}"><small>SUIVANT →</small>${esc(chapterTitle(next))}</a>`:'<a href="#/sommaire">Revenir au sommaire →</a>'}</nav>`;
+  const article=main.querySelector('article');
+  const renderArticle=d=>{
+    const rendered=renderMarkdown(d,state.documents,{editable:correcting});
+    article.innerHTML=rendered.html;
+    outline.innerHTML=`<p class="eyebrow">DANS CE CHAPITRE</p><nav>${rendered.headings.filter(h=>h.level===2).map(h=>`<a href="${correcting?correctionRoute(id,h.id):route(id,h.id)}">${esc(h.title)}</a>`).join('')}</nav>`;
+    if(correcting)for(const link of outline.querySelectorAll('a'))link.onclick=e=>{
+      e.preventDefault();
+      document.getElementById(decodeURIComponent(link.getAttribute('href').split('/').at(-1)))?.scrollIntoView({block:'start'});
+    };
+    return rendered.blocks;
+  };
+  if(correcting){
+    const repo=state.repo;
+    disposePassageEditor=mountPassageEditor({doc,article,renderArticle,dirty:value=>state.dirty=value,save:async draft=>{
+      const version=await repo.save(draft,draft.current_version);
+      const updated={...draft,current_version:version,version_number:draft.version_number+1};
+      if(state.repo===repo&&repo.role==='admin'){
+        state.documents=state.documents.map(d=>d.id===id?updated:d);
+        if(article.isConnected)main.querySelector('.reading-meta').innerHTML=metadata(updated);
+        updateChrome();
+      }
+      return updated;
+    }});
+  }else{
+    renderArticle(doc);
+    const toolbar=document.createElement('div'),reviewSection=document.createElement('section');
+    toolbar.className='review-toolbar';article.before(toolbar);
+    reviewSection.className='review-section';reviewSection.innerHTML='<h2>Remarques sur ce document</h2><p class="muted">Échanges privés entre chaque relecteur et l’auteur, toutes versions confondues.</p><div class="review-list"></div>';article.after(reviewSection);
+    reviews.reader(toolbar,reviewSection.querySelector('.review-list'),doc,article);
+  }
   if(section){const target=document.getElementById(resolveSection(doc,section));if(target){target.setAttribute('tabindex','-1');target.focus({preventScroll:true});target.scrollIntoView({block:'start'});}else notify('Cette section a changé de titre. Consultez le sommaire du chapitre.');}
 }
 function searchPage(){main.innerHTML='<p class="eyebrow">DANS LE GUIDE</p><h1>Retrouver un passage</h1><label class="searchbox"><span class="sr-only">Mots ou expression à rechercher</span><input id="search-input" type="search" placeholder="Équité, consentement, supervision…" autocomplete="off"><span aria-hidden="true">⌕</span></label><p class="muted">Recherchez des mots, ou une expression entre guillemets.</p><div id="search-results" aria-live="polite"></div>';document.querySelector('#search-input').addEventListener('input',e=>{const results=searchDocuments(state.documents,e.target.value);document.querySelector('#search-results').innerHTML=e.target.value.trim()?`<p class="result-count">${results.length} passage${results.length>1?'s':''}</p>${results.slice(0,100).map(r=>`<a class="search-result" href="${route(r.document.id,r.section)}"><small>${esc(chapterTitle(r.document))}</small><h2>${esc(r.title)}</h2><p>${esc(r.excerpt)}</p></a>`).join('')}${results.length>100?'<p>Précisez votre recherche pour afficher les autres passages.</p>':''}`:'';});}
@@ -126,6 +158,7 @@ async function editPage(id,view){
   state.edit={...doc};state.dirty=false;
   main.innerHTML=`<div class="reading-toolbar"><a href="#/admin">← Administration</a><a href="${route(id)}">Lire le chapitre →</a></div><p class="eyebrow">MODIFIER UN DOCUMENT</p><h1 class="editor-title">${esc(chapterTitle(doc))}</h1><p class="muted">${esc(doc.source_path)} · version ${doc.version_number}</p><div class="editor-layout"><section><label>Titre du document<input id="edit-title" value="${esc(doc.title)}" maxlength="500"></label><label>Texte Markdown<textarea id="edit-markdown" spellcheck="false">${esc(doc.markdown)}</textarea></label><div class="button-row"><button class="button" data-action="save-edit">Enregistrer le brouillon</button><button class="button secondary" data-action="preview-edit">Prévisualiser</button><button class="text-button" data-action="download-md">Exporter .md</button></div><p id="edit-status" class="muted">Les versions précédentes sont conservées.</p></section><aside class="release-panel"><h2>Version de relecture</h2><p>${doc.published_version?'Une version est accessible aux reviewers.':'Ce document reste réservé à l’administrateur.'}</p><button class="button" data-action="publish">Rendre ce brouillon accessible</button>${doc.published_version?'<button class="text-button danger" data-action="unpublish">Retirer de l’espace reviewer</button>':''}<hr><h2>Historique</h2><label>Version à consulter<select id="history-select">${history.map(v=>`<option value="${v.id}">V${v.version_number} · ${esc(formatDate(v.created_at))}${v.id===doc.published_version?' · accessible':''}</option>`).join('')}</select></label><button class="text-button" data-action="view-history">Voir cette version</button><p class="muted">Une ancienne version peut être recopiée dans un nouveau brouillon.</p></aside></div><section id="editor-preview" class="prose editor-preview" hidden></section>`;
   state.history=history;
+  main.querySelector('.reading-toolbar').insertAdjacentHTML('beforeend',`<a href="${correctionRoute(id)}">Corriger un passage</a>`);
   for(const field of ['edit-title','edit-markdown'])document.querySelector('#'+field).addEventListener('input',()=>{state.dirty=true;document.querySelector('#edit-status').textContent='Modifications non enregistrées.';});
 }
 function edited(){const doc={...state.edit,title:document.querySelector('#edit-title').value.trim(),markdown:document.querySelector('#edit-markdown').value};validateMarkdown(doc.markdown,doc.source_path);if(!doc.title)throw Error('Le titre est requis.');return doc;}
@@ -145,6 +178,8 @@ async function showPendingReviewers(){await loadPendingReviewers(document.queryS
 async function showMembers(){const members=await state.repo.members();const root=document.querySelector('#member-list');if(root)root.innerHTML=members.length?members.map(m=>`<div class="member-row"><span>${esc(m.email)} <small>${esc(m.role)}</small></span>${m.role==='reviewer'?`<button class="text-button danger" data-revoke="${m.user_id}">Retirer l’accès</button>`:''}</div>`).join(''):'<p class="muted">Aucun compte affiché dans cet aperçu local.</p>';}
 
 async function render(){
+  disposePassageEditor?.();
+  disposePassageEditor=null;
   reviews.clear();
   const view=++state.view;outline.innerHTML='';updateChrome();document.body.classList.remove('menu-open');document.querySelector('#mobile-menu').setAttribute('aria-expanded','false');
   const path=currentPath();
@@ -153,9 +188,9 @@ async function render(){
   main.className=path.startsWith('/admin')?'admin-main':'';
   const parts=path.split('/').filter(Boolean).map(decodeURIComponent);
   if(parts[0]==='commentaires'){if(parts[1]==='source')await reviews.source(main,parts[2],state.documents);else reviews.dashboard(main,parts[1]==='fil'?parts[2]:null);}
-  else if(!parts.length)home();else if(parts[0]==='sommaire')contents();else if(parts[0]==='questions')questions();else if(parts[0]==='notions')readDocument('notions');else if(parts[0]==='mode-emploi')readDocument('mode-emploi');else if(parts[0]==='references')references();else if(parts[0]==='recherche')searchPage();else if(parts[0]==='lire')readDocument(parts[1],parts[2]);else if(parts[0]==='admin')await adminPage(parts[1],view);else home();
+  else if(!parts.length)home();else if(parts[0]==='sommaire')contents();else if(parts[0]==='questions')questions();else if(parts[0]==='notions')readDocument('notions');else if(parts[0]==='mode-emploi')readDocument('mode-emploi');else if(parts[0]==='references')references();else if(parts[0]==='recherche')searchPage();else if(parts[0]==='lire'||parts[0]==='corriger')readDocument(parts[1],parts[2],parts[0]==='corriger');else if(parts[0]==='admin')await adminPage(parts[1],view);else home();
   if(view!==state.view)return;
-  if(!(parts[0]==='lire'&&parts[2])&&!(parts[0]==='commentaires'&&parts[1]==='source')){window.scrollTo(0,0);main.focus({preventScroll:true});}
+  if(!(['lire','corriger'].includes(parts[0])&&parts[2])&&!(parts[0]==='commentaires'&&parts[1]==='source')){window.scrollTo(0,0);main.focus({preventScroll:true});}
   document.title=(main.querySelector('h1')?.textContent.replace(/#$/,'').trim()||'IA en santé')+' — Le guide';
 }
 
