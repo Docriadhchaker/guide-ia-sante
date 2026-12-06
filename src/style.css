@@ -77,3 +77,11 @@ label:has(+ input[type=file]:focus-visible){outline:3px solid var(--accent);outl
 
 .pending-row>.reviewer-account-actions{display:flex;flex:0 1 auto;align-items:center;flex-wrap:wrap;gap:0 16px}
 .busy [data-delete-reviewer]{pointer-events:none;opacity:.65}
+
+.edition-release-panel{margin:0 0 24px}
+.edition-dialog{width:min(780px,calc(100vw - 28px));overflow:auto}
+.edition-versions{list-style:none;padding:0;margin:18px 0;max-height:min(390px,42dvh);overflow:auto;border-block:1px solid var(--sand)}
+.edition-versions li{display:flex;justify-content:space-between;align-items:baseline;gap:10px 18px;padding:10px 0;border-bottom:1px solid var(--sand);font-size:14px;overflow-wrap:anywhere}
+.edition-versions li:last-child{border-bottom:0}
+.edition-versions li span:last-child{color:var(--muted);white-space:nowrap;font-size:12px}
+@media(max-width:680px){.edition-release-panel{flex-wrap:wrap}.edition-versions li{flex-wrap:wrap;gap:3px 14px}}

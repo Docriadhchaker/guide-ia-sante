@@ -22,11 +22,17 @@ export class SupabaseRepository {
     return this.refreshing;
   }
   async logout(){try{if(this.session)await this.request('/auth/v1/logout',{method:'POST'});}finally{this.session=null;this.role=null;}}
-  async load(){
+  async load(retry=true){
     const documents=await this.request('/rest/v1/guide_documents?select=*&order=sort_order.asc,id.asc');
     if(!documents.length)return [];
     const ids=documents.map(d=>this.role==='admin'?d.current_version:d.published_version).filter(Boolean);
     const versions=ids.length?await this.request('/rest/v1/guide_versions?select=*&id=in.('+ids.join(',')+')'):[];
+    // A release can change which versions a reviewer may fetch between these two requests.
+    const returned=new Set(versions.map(v=>v.id));
+    if(ids.some(id=>!returned.has(id))){
+      if(retry)return this.load(false);
+      throw Error('Les versions du guide ont changé. Actualisez la page.');
+    }
     // The home page dates the released text, even when an admin has newer drafts.
     const missing=[...new Set(documents.map(d=>d.published_version).filter(id=>id&&!versions.some(v=>v.id===id)))];
     const released=missing.length?await this.request('/rest/v1/guide_versions?select=id,created_at&id=in.('+missing.join(',')+')'):[];
@@ -35,6 +41,9 @@ export class SupabaseRepository {
   }
   async save(document,expectedVersion){return this.request('/rest/v1/rpc/guide_save_draft',{method:'POST',body:{p_id:document.id,p_kind:document.kind,p_number:document.number||'',p_source_path:document.source_path,p_sort_order:document.sort_order,p_title:document.title,p_markdown:document.markdown,p_expected_version:expectedVersion||null}});}
   async release(id,version,expectedVersion){return this.request('/rest/v1/rpc/guide_set_release',{method:'POST',body:{p_id:id,p_version:version,p_expected_version:expectedVersion}});}
+  async publishEdition(versions){
+    return this.request('/rest/v1/rpc/guide_publish_edition',{method:'POST',body:{p_versions:versions}});
+  }
   async history(id){const all=[];for(let offset=0;;offset+=500){const page=await this.request('/rest/v1/guide_versions?select=*&document_id=eq.'+encodeURIComponent(id)+'&order=version_number.desc&limit=500&offset='+offset);all.push(...page);if(page.length<500)return all;}}
   async members(){return this.request('/rest/v1/rpc/guide_list_members',{method:'POST',body:{}});}
   async reviewerAccounts(){
@@ -73,6 +82,20 @@ export class PreviewRepository {
   async load(){return this.docs.map(d=>({...d,...this.versions.find(v=>v.id===(this.role==='admin'?d.current_version:d.published_version)),id:d.id,published_version_created_at:this.versions.find(v=>v.id===d.published_version)?.created_at||null})).sort((a,b)=>a.sort_order-b.sort_order);}
   async save(doc,expected){const old=this.docs.find(d=>d.id===doc.id);if((old?.current_version||null)!==(expected||null))throw Error('VERSION_CONFLICT: rechargez le chapitre.');const v={id:crypto.randomUUID(),document_id:doc.id,title:doc.title,markdown:doc.markdown,version_number:this.versions.filter(v=>v.document_id===doc.id).length+1,created_at:new Date().toISOString()};this.versions.push(v);if(old)Object.assign(old,{...doc,current_version:v.id,published_version:old.published_version});else this.docs.push({...doc,current_version:v.id,published_version:null});return v.id;}
   async release(id,version,expected){const d=this.docs.find(x=>x.id===id);if(d.current_version!==expected)throw Error('VERSION_CONFLICT');if(version&&!this.versions.some(v=>v.id===version&&v.document_id===id))throw Error('Version étrangère');d.published_version=version;}
+  async publishEdition(versions){
+    if(this.role!=='admin')throw Error('Administration requise');
+    const plan=new Map(versions.map(entry=>[entry.id,entry]));
+    if(!this.docs.length||plan.size!==versions.length||plan.size!==this.docs.length)
+      throw Error('VERSION_CONFLICT: la liste des documents a changé.');
+    for(const doc of this.docs){
+      const entry=plan.get(doc.id);
+      if(!entry?.version||entry.version!==doc.current_version||entry.published!==doc.published_version)
+        throw Error('VERSION_CONFLICT: une version a changé.');
+    }
+    const changed=this.docs.filter(doc=>doc.published_version!==doc.current_version);
+    for(const doc of changed)doc.published_version=doc.current_version;
+    return changed.length;
+  }
   async history(id){return this.versions.filter(v=>v.document_id===id).slice().reverse();}
   async comments(documentId=null){return structuredClone((this.reviewThreads||[]).filter(t=>!documentId||t.document_id===documentId).map(t=>({...t,published_version:this.docs.find(d=>d.id===t.document_id)?.published_version})));}
   async createComment(c){this.reviewThreads??=[];if(this.reviewThreads.some(t=>t.id===c.id))return c.id;const v=this.versions.find(v=>v.id===c.version_id&&v.document_id===c.document_id);if(!v)throw Error('Version introuvable');const date=new Date().toISOString();this.reviewThreads.push({...c,reviewer_id:'preview-author',reviewer_email:'auteur@exemple.invalid',document_title:v.title,version_number:v.version_number,status:'pending',created_at:date,updated_at:date,messages:[{id:c.id,author_id:'preview-author',author_email:'auteur@exemple.invalid',body:c.body,kind:'message',created_at:date}]});return c.id;}

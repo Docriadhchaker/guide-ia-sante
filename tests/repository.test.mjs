@@ -15,6 +15,47 @@ test('Saving creates history, does not overwrite the released version, rejects s
 test('A chapter cannot release a version from another chapter',async()=>{
  const repo=new PreviewRepository({documents:[sample,{...sample,id:'other'}]});const docs=await repo.load();await assert.rejects(()=>repo.release('test',docs[1].current_version,docs[0].current_version),/étrangère/);
 });
+test('Edition activation checks every version before updating any document',async()=>{
+ const repo=new PreviewRepository({documents:[sample,{...sample,id:'annex',kind:'notice',source_path:'FRONT_MATTER/annex.md'}]});
+ for(const d of await repo.load())await repo.save({...d,markdown:'# Revu'},d.current_version);
+ const before=await repo.load();
+ const plan=before.map(d=>({id:d.id,version:d.current_version,published:d.published_version}));
+ await assert.rejects(()=>repo.publishEdition(plan.slice(0,1)),/VERSION_CONFLICT/);
+ await assert.rejects(()=>repo.publishEdition([plan[0],{...plan[1],published:null}]),/VERSION_CONFLICT/);
+ assert.deepEqual((await repo.load()).map(d=>d.published_version),before.map(d=>d.published_version));
+ assert.equal(await repo.publishEdition(plan),2);
+ assert.deepEqual((await repo.load()).map(d=>d.published_version),plan.map(d=>d.version));
+ assert.equal(await repo.publishEdition(plan.map(v=>({...v,published:v.version}))),0);
+ assert.equal((await repo.history('test')).length,2);
+ repo.role='reviewer';
+ await assert.rejects(()=>repo.publishEdition(plan),/Administration requise/);
+});
+test('Edition activation calls the authenticated RPC with the full reviewed snapshot',async()=>{
+ const repo=new SupabaseRepository({supabaseUrl:'https://abc.supabase.co',supabasePublishableKey:'public'});
+ const plan=[{id:'test',version:'draft-a',published:'old-a'},{id:'annex',version:'draft-b',published:null}];
+ repo.request=async(path,options)=>{
+   assert.equal(path,'/rest/v1/rpc/guide_publish_edition');
+   assert.deepEqual(options,{method:'POST',body:{p_versions:plan}});
+   return 2;
+ };
+ assert.equal(await repo.publishEdition(plan),2);
+});
+test('Reviewer reloads a consistent catalogue if a release changes between requests',async()=>{
+ const repo=new SupabaseRepository({supabaseUrl:'https://abc.supabase.co',supabasePublishableKey:'public'});
+ repo.role='reviewer';
+ let catalogReads=0;
+ repo.request=async path=>{
+   if(path.includes('guide_documents')){
+     const prefix=++catalogReads===1?'old':'new';
+     return ['test','annex'].map(id=>({...sample,id,published_version:prefix+'-'+id}));
+   }
+   if(path.includes('old-'))return [];
+   return ['test','annex'].map(id=>({id:'new-'+id,title:'Version diffusée',markdown:'# Revu'}));
+ };
+ const edition=await repo.load();
+ assert.equal(catalogReads,2);
+ assert.deepEqual(edition.map(d=>[d.id,d.markdown]),[['test','# Revu'],['annex','# Revu']]);
+});
 test('Supabase requests send the access token, never save secrets in browser storage',async()=>{
  const old=global.fetch;const calls=[];
  global.fetch=async(url,options)=>{calls.push({url,options});return new Response(JSON.stringify(url.includes('token?')?{access_token:'access',refresh_token:'refresh',expires_in:3600,user:{id:'uid'}}:[{role:'admin'}]),{status:200});};

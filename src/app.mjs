@@ -1,5 +1,5 @@
 import {escapeHTML as esc, plain, slug, route, titleOf, validateMarkdown, renderMarkdown, searchDocuments, partsOf, referencesOf, resolveSection, latestReleasedRevision} from './content.mjs?v=20261206-passage';
-import {SupabaseRepository, PreviewRepository} from './api.mjs?v=20261206-comptes';
+import {SupabaseRepository, PreviewRepository} from './api.mjs?v=20261206-edition';
 import {pendingReviewersPanel, loadPendingReviewers, loadReviewerAccounts} from './pending.mjs?v=20261206-comptes';
 import {accessEmailPanel, accessEmailSummary, loadAccessEmails} from './access-mail.mjs';
 import {ReviewComments} from './comments.mjs';
@@ -114,6 +114,7 @@ async function adminPage(id,view){
   const released=chapters().filter(d=>d.published_version).length;
   main.innerHTML=`<p class="eyebrow">ESPACE AUTEUR</p><h1>Faire vivre le guide.</h1><p class="lead">Importez vos textes, relisez les modifications, puis choisissez la version accessible aux reviewers.</p><div class="stats"><div><strong>${chapters().length}</strong><span>chapitres</span></div><div><strong>${released}</strong><span>accessibles aux reviewers</span></div><div><strong>${state.documents.filter(d=>d.current_version!==d.published_version).length}</strong><span>documents avec un brouillon</span></div></div><p id="security-activity" role="status" hidden></p>${pendingReviewersPanel()}${accessEmailPanel()}<section class="import-panel"><div><h2>Importer vos Markdown</h2><p>Un fichier par chapitre. Les fichiers portant le même nom mettent à jour le chapitre correspondant.</p><label class="button" for="markdown-files">Choisir des fichiers .md</label><input class="sr-only" id="markdown-files" type="file" multiple accept=".md,.markdown"><label class="text-button file-label" for="book-package">Importer une édition du guide (.json)</label><input class="sr-only" id="book-package" type="file" accept=".json"></div><div class="import-explanation"><span>01 &nbsp; Importer</span><span>02 &nbsp; Prévisualiser</span><span>03 &nbsp; Enregistrer un brouillon</span><span>04 &nbsp; Donner accès aux reviewers</span></div></section><div id="import-review"></div><div class="section-heading"><h2>Vos documents</h2><button class="button secondary" data-action="backup">Exporter une sauvegarde</button></div><div class="admin-documents">${state.documents.map(d=>`<a href="#/admin/${esc(d.id)}"><span class="doc-number">${esc(d.number||'•')}</span><div><h3>${esc(chapterTitle(d))}</h3><small>${esc(d.source_path)} · version ${d.version_number}</small></div><span class="pill ${d.current_version!==d.published_version?'draft':''}">${!d.published_version?'Brouillon':d.current_version===d.published_version?'Accessible':'Nouvelle version en brouillon'}</span><span aria-hidden="true">→</span></a>`).join('')}</div><section class="members-panel"><h2>Accès des reviewers</h2><p>Un compte confirmé est nécessaire. L’ajout donne accès aux versions diffusées du guide.</p><form id="member-form" class="inline-form"><label><span class="sr-only">Email du reviewer</span><input type="email" name="email" placeholder="Email du reviewer" required></label><button class="button secondary">Accorder l’accès</button></form><button class="text-button" data-action="members">Afficher les comptes relecteurs</button><div id="member-list" aria-live="polite"></div></section>`;
   main.querySelector('.stats').insertAdjacentHTML('afterend','<section class="review-admin-entry"><div><h2>Les remarques de relecture</h2><p>Répondez aux relecteurs, suivez les corrections et exportez les échanges.</p></div><a class="button" href="#/commentaires">Suivre les remarques →</a></section>');
+  main.querySelector('.admin-documents').insertAdjacentHTML('beforebegin','<section class="review-admin-entry edition-release-panel"><div><h2>Diffuser l’édition</h2><p>Vérifiez les versions de tous les documents avant de les rendre accessibles ensemble.</p></div><button type="button" class="button" data-action="review-edition">Activer l’édition</button></section>');
   document.querySelector('#markdown-files').onchange=e=>action(()=>queueFiles([...e.target.files]));
   document.querySelector('#book-package').onchange=e=>action(async()=>{const file=e.target.files[0];if(!file)return;if(!/\.json$/i.test(file.name))throw Error('Choisissez un fichier .json.');if(file.size>25*1024*1024)throw Error('Dossier trop volumineux.');const bundle=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(await file.arrayBuffer()));if(bundle.format!=='guide-import-v1'||!Array.isArray(bundle.documents))throw Error('Ce fichier n’est pas un dossier d’import du guide.');const seen=new Set();state.queue=bundle.documents.map(d=>{validateMarkdown(d.markdown,d.source_path);if(!/^[a-z0-9][a-z0-9-]{0,79}$/.test(d.id)||!['chapter','notice','index'].includes(d.kind)||seen.has(d.id))throw Error('Identité de document invalide ou en double.');seen.add(d.id);const old=state.documents.find(x=>x.id===d.id);return {...d,title:titleOf(d.markdown,d.title),expected:old?.current_version||null};});state.queueIndex=0;renderQueue();});
   document.querySelector('#member-form').onsubmit=e=>{e.preventDefault();action(async()=>{await grantReviewerWithEmail(new FormData(e.target).get('email'));e.target.reset();});};
@@ -162,6 +163,69 @@ async function editPage(id,view){
   for(const field of ['edit-title','edit-markdown'])document.querySelector('#'+field).addEventListener('input',()=>{state.dirty=true;document.querySelector('#edit-status').textContent='Modifications non enregistrées.';});
 }
 function edited(){const doc={...state.edit,title:document.querySelector('#edit-title').value.trim(),markdown:document.querySelector('#edit-markdown').value};validateMarkdown(doc.markdown,doc.source_path);if(!doc.title)throw Error('Le titre est requis.');return doc;}
+
+async function reviewEdition(){
+  const repo=state.repo,view=state.view;
+  if(repo?.role!=='admin')return;
+  const documents=await repo.load();
+  if(state.view!==view||state.repo!==repo||repo.role!=='admin')return;
+  if(!documents.length||documents.some(d=>!d.current_version||!d.title||!Number.isInteger(d.version_number)))
+    throw Error('Impossible de vérifier toutes les versions de l’édition. Actualisez la page.');
+
+  const versions=documents.map(d=>({id:d.id,version:d.current_version,published:d.published_version??null}));
+  const count=versions.filter(v=>v.version!==v.published).length;
+  const subject=count===1?'1 document':count+' documents';
+  const dialog=document.createElement('dialog');
+  dialog.className='passage-dialog edition-dialog';
+  dialog.setAttribute('aria-labelledby','edition-dialog-title');
+  dialog.innerHTML=`<form>
+    <h2 id="edition-dialog-title">Activer l’édition</h2>
+    <p>${count?`Cette confirmation rendra ${subject} accessible${count===1?'':'s'} aux relecteurs en une seule fois.`:'Toutes les versions ci-dessous sont déjà accessibles aux relecteurs.'}</p>
+    <ul class="edition-versions" aria-label="Versions de l’édition" tabindex="0">${documents.map(d=>`<li><span>${esc(d.title)}</span><span>V${d.version_number} · ${d.current_version===d.published_version?'Déjà accessible':'À activer'}</span></li>`).join('')}</ul>
+    <div class="passage-actions">
+      <button class="button" type="submit"${count?'':' disabled'}>Confirmer l’activation</button>
+      <button class="button secondary" type="button" data-edition-cancel autofocus>${count?'Annuler':'Fermer'}</button>
+    </div>
+    <p class="muted" role="status" hidden></p>
+  </form>`;
+  main.append(dialog);
+
+  const confirm=dialog.querySelector('[type="submit"]'),cancel=dialog.querySelector('[data-edition-cancel]');
+  const status=dialog.querySelector('[role="status"]');
+  let publishing=false;
+  cancel.onclick=()=>dialog.close();
+  dialog.addEventListener('close',()=>dialog.remove(),{once:true});
+  dialog.addEventListener('cancel',event=>{if(publishing)event.preventDefault();});
+  dialog.querySelector('form').onsubmit=event=>{
+    event.preventDefault();
+    if(confirm.disabled||state.view!==view||repo.role!=='admin')return;
+    action(async()=>{
+      publishing=confirm.disabled=cancel.disabled=true;
+      status.hidden=false;
+      status.textContent='Activation en cours…';
+      let activated;
+      try{
+        activated=await repo.publishEdition(versions);
+      }catch(error){
+        const conflict=['PT409','40001'].includes(error.code)||/VERSION_CONFLICT/.test(error.message);
+        status.textContent=conflict?'Une version ou la liste des documents a changé. Fermez cette fenêtre et vérifiez à nouveau l’édition.':
+          error.code==='PGRST202'?'L’activation groupée est temporairement indisponible.':'Impossible de confirmer l’activation. Vérifiez l’état de l’édition avant de réessayer.';
+        publishing=false;
+        cancel.disabled=false;
+        confirm.disabled=true;
+        return;
+      }
+      dialog.close();
+      notify(activated===1?'1 document activé.':activated+' documents activés.');
+      if(state.view===view&&state.repo===repo&&repo.role==='admin'){
+        try{await reload();if(state.view===view)await render();}
+        catch{notify('Édition activée. Actualisez la page pour voir les nouvelles versions.');}
+      }
+    });
+  };
+  dialog.showModal();
+}
+
 async function showAccessEmails(){await loadAccessEmails(document.querySelector('#access-email-list'),state.repo);}
 function reportAccessEmail(result){
  if(state.repo?.role!=='admin')return;
@@ -212,6 +276,7 @@ document.addEventListener('click',e=>{
       case 'print': window.print();break;
       case 'save-import': await saveImport();break;
       case 'cancel-import':state.queue=[];renderQueue();break;
+      case 'review-edition':await reviewEdition();break;
       case 'save-edit': {const doc=edited();await state.repo.save(doc,state.edit.current_version);state.dirty=false;await reload();await render();notify('Nouvelle version enregistrée en brouillon.');break;}
       case 'preview-edit':{const rendered=renderMarkdown(edited(),state.documents),panel=document.querySelector('#editor-preview');panel.hidden=false;panel.innerHTML='<h2>Aperçu du brouillon</h2>'+rendered.warnings.map(w=>'<p class="notice">'+esc(w)+'</p>').join('')+rendered.html;panel.scrollIntoView();break;}
       case 'publish':if(state.dirty)throw Error('Enregistre d’abord tes modifications.');await state.repo.release(state.edit.id,state.edit.current_version,state.edit.current_version);await reload();await render();notify('Cette version est maintenant accessible aux reviewers.');break;
