@@ -4,6 +4,7 @@ export const REVIEW_STATUSES={pending:'À examiner',accepted:'Retenu',declined:'
 const reviewDate=value=>new Date(value).toLocaleString('fr-FR',{dateStyle:'short',timeStyle:'short'});
 const reviewEscape=value=>escapeHTML(String(value??''));
 export function commentVersion(doc,role){return doc.version_id||(role==='admin'?doc.current_version:doc.published_version);}
+function canWriteReview(documentId, admin){return admin || documentId!=='histoire';}
 export function filterComments(threads,{document='',reviewer='',status=''}={}){
  return threads.filter(t=>(!document||t.document_id===document)&&(!reviewer||t.reviewer_id===reviewer)&&(!status||t.status===status));
 }
@@ -29,7 +30,7 @@ export function commentCard(t,admin){
  <p class="review-location">${e(t.section_title||'Remarque générale')}${t.version_id!==t.published_version?' · Version différente de celle actuellement diffusée':''}</p>
  ${t.quote?`<blockquote>${e(t.quote)}</blockquote>`:''}<a href="#/commentaires/source/${e(t.id)}">Lire la version commentée →</a>
  <div class="review-messages">${t.messages.map(m=>`<section class="review-message ${m.kind==='status'?'review-event':''}"><p class="review-byline">${e(m.author_email)} · ${e(reviewDate(m.created_at))}</p><p>${e(m.body)}</p></section>`).join('')}</div>
- <form class="review-reply" data-thread="${e(t.id)}"><label>Répondre<textarea name="body" required maxlength="10000" rows="3"></textarea></label><button class="button secondary" type="submit">Envoyer la réponse</button><p class="review-feedback" role="status"></p></form>
+ ${canWriteReview(t.document_id,admin)?`<form class="review-reply" data-thread="${e(t.id)}"><label>Répondre<textarea name="body" required maxlength="10000" rows="3"></textarea></label><button class="button secondary" type="submit">Envoyer la réponse</button><p class="review-feedback" role="status"></p></form>`:''}
  ${admin?`<form class="review-status" data-thread="${e(t.id)}"><label>Suivi<select name="status">${Object.entries(REVIEW_STATUSES).map(([key,label])=>`<option value="${key}"${key===t.status?' selected':''}>${e(label)}</option>`).join('')}</select></label><button class="button secondary" type="submit">Mettre à jour le suivi</button><p class="review-feedback" role="status"></p></form>`:''}</article>`;
 }
 
@@ -87,6 +88,10 @@ export class ReviewComments {
  }
  reader(toolbar,listRoot,doc,article){
   this.documentId=doc.id;this.readerDocument=doc.id;this.filtered=null;
+  if(!canWriteReview(doc.id,this.admin)){
+   toolbar.textContent='La relecture de ce chapitre est terminée.';
+   this.load(listRoot,doc.id);return;
+  }
   toolbar.innerHTML='<button class="button secondary" data-review="selection" disabled>Commenter le passage sélectionné</button><button class="text-button" data-review="general">Remarque générale</button><a href="#/commentaires">'+(this.admin?'Suivi des remarques':'Mes remarques')+'</a><div class="review-composer" hidden></div>';
   const selectionButton=toolbar.querySelector('[data-review="selection"]');let anchor=null;
   this.selectionHandler=()=>{const captured=captureReviewSelection(article,window.getSelection());if(captured){anchor=captured;selectionButton.disabled=false;}};
