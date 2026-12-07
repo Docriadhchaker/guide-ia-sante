@@ -43,6 +43,8 @@ const allowed = [
  "supabase/migrations/202611160001_review_security.sql",
  "supabase/migrations/202612060001_reviewer_accounts.sql",
  "supabase/migrations/202612060002_publish_edition.sql",
+ "supabase/migrations/202612070001_close_chapter_reviews.sql",
+ "supabase/migrations/202612070002_close_vocabulary_reviews.sql",
  "supabase/tests/access-email.sql",
  "supabase/tests/access.sql",
  "supabase/tests/ci-auth-fixture.sql",

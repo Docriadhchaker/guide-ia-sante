@@ -4,7 +4,8 @@ export const REVIEW_STATUSES={pending:'À examiner',accepted:'Retenu',declined:'
 const reviewDate=value=>new Date(value).toLocaleString('fr-FR',{dateStyle:'short',timeStyle:'short'});
 const reviewEscape=value=>escapeHTML(String(value??''));
 export function commentVersion(doc,role){return doc.version_id||(role==='admin'?doc.current_version:doc.published_version);}
-function canWriteReview(documentId, admin){return admin || documentId!=='histoire';}
+const closedReviewChapters = new Set(['histoire','langage-commun']);
+function canWriteReview(documentId, admin){return admin || !closedReviewChapters.has(documentId);}
 export function filterComments(threads,{document='',reviewer='',status=''}={}){
  return threads.filter(t=>(!document||t.document_id===document)&&(!reviewer||t.reviewer_id===reviewer)&&(!status||t.status===status));
 }

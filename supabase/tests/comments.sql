@@ -83,31 +83,55 @@ select pg_temp.review_denied($q$select public.guide_list_comments()$q$);
 select pg_temp.review_denied($q$select * from public.guide_review_threads$q$);
 select pg_temp.review_denied($q$select * from public.guide_review_messages$q$);
 reset role;
--- The author can still follow up on archived exchanges after closing chapter 1.
-set local role authenticated;
-set local request.jwt.claim.sub='10000000-0000-4000-8000-000000000001';
-select public.guide_save_draft('histoire','chapter','1','CHAPTERS/final-review-test.md',1,'Histoire','# Histoire',null);
-select public.guide_set_release('histoire',current_version,current_version)
-from public.guide_documents where id='histoire';
-select set_config('test.final_history',(select published_version::text from public.guide_documents where id='histoire'),true);
--- A historical thread belonging to B is seeded as it would exist at migration time.
-reset role;
-set local request.jwt.claim.sub='';
-insert into public.guide_review_threads(id,document_id,version_id,reviewer_id)
-values ('20000000-0000-4000-8000-000000000006','histoire',current_setting('test.final_history')::uuid,'10000000-0000-4000-8000-000000000003');
-insert into public.guide_review_messages(id,thread_id,author_id,body)
-values ('20000000-0000-4000-8000-000000000006','20000000-0000-4000-8000-000000000006','10000000-0000-4000-8000-000000000003','Remarque historique');
-set local role authenticated;
-set local request.jwt.claim.sub='10000000-0000-4000-8000-000000000003';
-select pg_temp.review_denied($q$select public.guide_create_comment('20000000-0000-4000-8000-000000000007','histoire',current_setting('test.final_history')::uuid,'','','',null,null,'Nouvelle remarque')$q$);
-select pg_temp.review_denied($q$select public.guide_reply_comment('30000000-0000-4000-8000-000000000005','20000000-0000-4000-8000-000000000006','Nouvelle réponse')$q$);
-select pg_temp.review_assert(jsonb_array_length(public.guide_list_comments('histoire'))=1,'only the historical thread remains');
-select pg_temp.review_assert(jsonb_array_length(public.guide_list_comments('histoire')->0->'messages')=1,'historical message stays readable');
-select pg_temp.review_assert(public.guide_comment_source('20000000-0000-4000-8000-000000000006')->>'title'='Histoire','commented version stays accessible');
-set local request.jwt.claim.sub='10000000-0000-4000-8000-000000000001';
-select public.guide_reply_comment('30000000-0000-4000-8000-000000000006','20000000-0000-4000-8000-000000000006','Réponse de l’auteur');
-select public.guide_set_comment_status('20000000-0000-4000-8000-000000000006','resolved','pending');
-select pg_temp.review_assert((select current_version=published_version and published_version=current_setting('test.final_history')::uuid from public.guide_documents where id='histoire'),'closure preserves publication');
-reset role;
+-- Check both finalized chapters. The seeded message predates the closure.
+-- The other chapter above remains open for ordinary reviewer posts and replies.
+do $test$
+declare
+  chapter text;
+  old_version uuid;
+  live_version uuid;
+  old_thread uuid;
+  reviewer constant uuid := '10000000-0000-4000-8000-000000000003';
+  author constant uuid := '10000000-0000-4000-8000-000000000001';
+  closed_reason constant text := 'La relecture de ce chapitre est terminée.';
+begin
+ foreach chapter in array array['histoire','langage-commun'] loop
+  execute 'set local role authenticated';
+  perform set_config('request.jwt.claim.sub',author::text,true);
+  old_version:=public.guide_save_draft(chapter,'chapter','1','CHAPTERS/'||chapter||'.md',1,'Ancien texte','# Ancien texte',null);
+  perform public.guide_set_release(chapter,old_version,old_version);
+  live_version:=public.guide_save_draft(chapter,'chapter','1','CHAPTERS/'||chapter||'.md',1,'Texte définitif','# Texte définitif',old_version);
+  perform public.guide_set_release(chapter,live_version,live_version);
+  execute 'reset role';
+  perform set_config('request.jwt.claim.sub','',true);
+  old_thread:=gen_random_uuid();
+  insert into public.guide_review_threads(id,document_id,version_id,reviewer_id)
+   values(old_thread,chapter,old_version,reviewer);
+  insert into public.guide_review_messages(id,thread_id,author_id,body)
+   values(old_thread,old_thread,reviewer,'Remarque historique');
+  execute 'set local role authenticated';
+  perform set_config('request.jwt.claim.sub',reviewer::text,true);
+  begin
+   perform public.guide_create_comment(gen_random_uuid(),chapter,live_version,'','','',null,null,'Nouvelle remarque');
+   raise exception 'Reviewer could open a thread on %',chapter;
+  exception when insufficient_privilege then
+   if sqlerrm<>closed_reason then raise; end if;
+  end;
+  begin
+   perform public.guide_reply_comment(gen_random_uuid(),old_thread,'Nouvelle réponse');
+   raise exception 'Reviewer could reply on %',chapter;
+  exception when insufficient_privilege then
+   if sqlerrm<>closed_reason then raise; end if;
+  end;
+  perform pg_temp.review_assert(jsonb_array_length(public.guide_list_comments(chapter))=1,'only historical thread remains: '||chapter);
+  perform pg_temp.review_assert(jsonb_array_length(public.guide_list_comments(chapter)->0->'messages')=1,'historical message stays readable: '||chapter);
+  perform pg_temp.review_assert(public.guide_comment_source(old_thread)->>'title'='Ancien texte','old source stays accessible: '||chapter);
+  perform set_config('request.jwt.claim.sub',author::text,true);
+  perform public.guide_reply_comment(gen_random_uuid(),old_thread,'Réponse de l’auteur');
+  perform public.guide_set_comment_status(old_thread,'resolved','pending');
+  perform pg_temp.review_assert((select current_version=live_version and published_version=live_version from public.guide_documents where id=chapter),'unchanged publication: '||chapter);
+  execute 'reset role';
+ end loop;
+end $test$;
 select 'Comment privacy, historical versions, replies, status, revocation and final chapter closure passed.' as result;
 rollback;

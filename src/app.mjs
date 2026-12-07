@@ -2,7 +2,7 @@ import {escapeHTML as esc, plain, slug, route, titleOf, validateMarkdown, render
 import {SupabaseRepository, PreviewRepository} from './api.mjs?v=20261206-edition';
 import {pendingReviewersPanel, loadPendingReviewers, loadReviewerAccounts} from './pending.mjs?v=20261206-comptes';
 import {accessEmailPanel, accessEmailSummary, loadAccessEmails} from './access-mail.mjs';
-import {ReviewComments} from './comments.mjs?v=20261207-chapitre-valide';
+import {ReviewComments} from './comments.mjs?v=20261207-chapitres-1-2';
 import {ReviewInbox} from './inbox.mjs';
 import {initTheme} from './theme.mjs';
 import {accessSteps, confirmationScreen, pendingAccessScreen, authErrorMessage} from './access.mjs';

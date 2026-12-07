@@ -13,24 +13,28 @@ test('Cards escape user content; reviewer cannot see status controls',()=>{
  assert.ok(html.includes('&lt;script&gt;'));assert.ok(!html.includes('class="review-status"'));assert.ok(html.includes('Version différente'));
  assert.ok(commentCard(thread,true).includes('class="review-status"'));
 });
-test('The final history chapter keeps prior discussions and restricts replies to the author',()=>{
- const history={...thread,document_id:'histoire'};
- const reviewer=commentCard(history,false);
- assert.match(reviewer,/Lire la version commentée/);
- assert.match(reviewer,/ملاحظة/);
- assert.doesNotMatch(reviewer,/class="review-reply"/);
- assert.match(commentCard(history,true),/class="review-reply"/);
+for(const chapterId of ['histoire','langage-commun']){
+ test(`A closed chapter keeps prior discussions and restricts replies to the author: ${chapterId}`,()=>{
+  const discussion={...thread,document_id:chapterId};
+  const reviewer=commentCard(discussion,false);
+  assert.match(reviewer,/Lire la version commentée/);
+  assert.match(reviewer,/ملاحظة/);
+  assert.doesNotMatch(reviewer,/class="review-reply"/);
+  assert.match(commentCard(discussion,true),/class="review-reply"/);
+ });
+ test(`A reviewer opening a closed chapter gets read-only discussions: ${chapterId}`,()=>{
+  const ui=new ReviewComments({repository:()=>({role:'reviewer'})});
+  const toolbar={},list={};
+  let loaded;
+  ui.load=(root,id)=>{assert.equal(root,list);loaded=id;};
+  ui.reader(toolbar,list,{id:chapterId},null);
+  assert.equal(loaded,chapterId);
+  assert.equal(toolbar.textContent,'La relecture de ce chapitre est terminée.');
+  assert.equal(toolbar.innerHTML,undefined);
+ });
+}
+test('Reviewers can still reply on other chapters',()=>{
  assert.match(commentCard(thread,false),/class="review-reply"/);
-});
-test('A reviewer opening the final history chapter gets read-only discussions',()=>{
- const ui=new ReviewComments({repository:()=>({role:'reviewer'})});
- const toolbar={},list={};
- let loaded;
- ui.load=(root,id)=>{assert.equal(root,list);loaded=id;};
- ui.reader(toolbar,list,{id:'histoire'},null);
- assert.equal(loaded,'histoire');
- assert.equal(toolbar.textContent,'La relecture de ce chapitre est terminée.');
- assert.equal(toolbar.innerHTML,undefined);
 });
 test('Exports preserve every reply, version, quote and status and neutralize spreadsheet formulas',()=>{
  const csv=reviewCSV([thread]);assert.ok(csv.startsWith('\uFEFF'));assert.ok(csv.includes('"\'=HYPERLINK(""evil"");\n'));assert.ok(csv.includes('ملاحظة'));assert.ok(csv.includes('"v1"'));assert.ok(csv.includes('"Retenu"'));
